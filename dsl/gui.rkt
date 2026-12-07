@@ -20,8 +20,7 @@
        [(#\return #\newline) 'enter]
        [(#\backspace #\rubout) 'backspace]
        [(#\u1B) 'escape]
-       [else (and (char-alphabetic? code)
-                  (char<=? #\a (char-downcase code) #\z)
+       [else (and (char<=? #\a (char-downcase code) #\z)
                   (string->symbol (string (char-downcase code))))])]
     [(memq code '(left right up down escape)) code]
     [(eq? code 'numpad-enter) 'enter]
@@ -61,12 +60,9 @@
     (new (class canvas%
            (super-new)
            (define/override (on-char e)
-             (define code (send e get-key-code))
-             (if (eq? code 'release)
-                 (let ([k (translate-key (send e get-key-release-code))])
-                   (when k (update! app-key-up k)))
-                 (let ([k (translate-key code)])
-                   (when k (update! app-key-down k))))
+             (define release? (eq? (send e get-key-code) 'release))
+             (define k (translate-key (if release? (send e get-key-release-code) (send e get-key-code))))
+             (when k (update! (if release? app-key-up app-key-down) k))
              (send this refresh)))
          [parent frame]
          [min-width w] [min-height h]

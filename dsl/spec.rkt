@@ -4,7 +4,6 @@
 ;; rules and content from here.
 
 (require racket/list
-         racket/string
          "pieces.rkt"
          "music.rkt")
 
@@ -62,11 +61,12 @@
   (or (hash-ref (spec-piece-table s) name #f)
       (error 'spec-piece "unknown piece: ~a" name)))
 
-(define (spec-gravity-ms s level)
-  (or (for/first ([b (in-list (spec-gravity s))]
-                  #:when (<= (gravity-band-low b) level (gravity-band-high b)))
-        (gravity-band-ms b))
-      (error 'spec-gravity-ms "no gravity interval for level ~a" level)))
+(define (spec-gravity-ms s level) (gravity-ms (spec-gravity s) level))
+
+;; The interval of the band containing level, or #f.
+(define (gravity-ms bands level)
+  (for/first ([b (in-list bands)] #:when (<= (gravity-band-low b) level (gravity-band-high b)))
+    (gravity-band-ms b)))
 
 (define (spec-option s key)
   (for/first ([o (in-list (spec-options s))] #:when (eq? (option-def-key o) key)) o))
@@ -82,6 +82,15 @@
     "block game DSL: "
     (apply format fmt args))))
 
+;; Calls f, reporting any error at declaration d.
+(define (blame d f . args)
+  (with-handlers ([exn:fail? (λ (e) (dsl-error d "~a" (exn-message e)))])
+    (apply f args)))
+
+(define (check-known what names known)
+  (for ([n names] #:unless (memq n known))
+    (dsl-error #f "unknown ~a ~a (known: ~a)" what n known)))
+
 (define (build-spec decls)
   (define (all kind) (filter (λ (d) (eq? (decl-kind d) kind)) decls))
   (define (one kind [default (void)])
@@ -92,11 +101,8 @@
                (dsl-error #f "missing required declaration: ~a" kind)
                default)]
           [else (decl-value (first ds))]))
-
-  (define title (one 'title "Block Game"))
-  (define board (one 'board))
-  (define columns (hash-ref board 'columns))
-  (define rows (hash-ref board 'rows))
+  ;; A field of a required declaration whose value is a hash.
+  (define (field kind key) (hash-ref (one kind) key))
 
   ;; pieces
   (define piece-decls (all 'piece))
@@ -104,40 +110,23 @@
   (define pieces
     (for/list ([d (in-list piece-decls)])
       (define v (decl-value d))
-      (with-handlers ([exn:fail? (λ (e) (dsl-error d "~a" (exn-message e)))])
-        (make-piece-def (hash-ref v 'name) (hash-ref v 'color) (hash-ref v 'shape)))))
+      (blame d make-piece-def (hash-ref v 'name) (hash-ref v 'color) (hash-ref v 'shape))))
   (define piece-table (for/hash ([p pieces]) (values (piece-def-name p) p)))
   (unless (= (hash-count piece-table) (length pieces))
     (dsl-error #f "two pieces share a name"))
 
   ;; gravity
   (define gravity (one 'gravity))
-  (for ([lvl (in-range 0 30)])
-    (unless (for/or ([b gravity]) (<= (gravity-band-low b) lvl (gravity-band-high b)))
-      (dsl-error #f "gravity table has no interval for level ~a" lvl)))
+  (for ([lvl 30] #:unless (gravity-ms gravity lvl))
+    (dsl-error #f "gravity table has no interval for level ~a" lvl))
 
-  (define soft (one 'soft-drop))
-  (define hard (one 'hard-drop))
-  (define lines (one 'line-clears))
-  (define levels (one 'levels))
+  (check-known "control action" (map control-action (field 'controls 'bindings)) known-actions)
 
-  ;; controls
-  (define controls-decl (one 'controls))
-  (for ([c (hash-ref controls-decl 'bindings)])
-    (unless (memq (control-action c) known-actions)
-      (dsl-error #f "unknown control action ~a (known: ~a)" (control-action c) known-actions)))
-
-  ;; menu and options
   (define menu (one 'main-menu))
-  (for ([m menu])
-    (unless (memq (menu-item-action m) known-menu-actions)
-      (dsl-error #f "unknown menu action ~a (known: ~a)" (menu-item-action m) known-menu-actions)))
+  (check-known "menu action" (map menu-item-action menu) known-menu-actions)
   (define options (one 'options))
-  (for ([k known-option-keys])
-    (unless (for/or ([o options]) (eq? (option-def-key o) k))
-      (dsl-error #f "options must include ~a" k)))
-
-  (define scores (one 'high-scores))
+  (for ([k known-option-keys] #:unless (memq k (map option-def-key options)))
+    (dsl-error #f "options must include ~a" k))
 
   ;; audio
   (define sounds
@@ -146,25 +135,25 @@
   (define songs
     (for/hash ([d (all 'song)])
       (define s (decl-value d))
-      (with-handlers ([exn:fail? (λ (e) (dsl-error d "~a" (exn-message e)))])
-        (check-song s))
+      (blame d check-song s)
       (values (song-def-name s) s)))
   (define music (one 'music (hash)))
-  (for ([(k name) music])
-    (unless (hash-ref songs name #f)
-      (dsl-error #f "music for ~a refers to unknown song ~a" k name)))
+  (for ([(k name) music] #:unless (hash-ref songs name #f))
+    (dsl-error #f "music for ~a refers to unknown song ~a" k name))
 
-  (spec title columns rows pieces piece-table
+  (spec (one 'title "Block Game")
+        (field 'board 'columns) (field 'board 'rows)
+        pieces piece-table
         (one 'rotation-kicks '(0))
         gravity
-        (hash-ref soft 'interval) (hash-ref soft 'points)
-        (hash-ref hard 'points)
-        (hash-ref lines 'points) (hash-ref lines 'multiplier)
-        (hash-ref levels 'lines-per-level)
-        (hash-ref controls-decl 'bindings)
-        (hash-ref controls-decl 'repeat-delay) (hash-ref controls-decl 'repeat-interval)
+        (field 'soft-drop 'interval) (field 'soft-drop 'points)
+        (field 'hard-drop 'points)
+        (field 'line-clears 'points) (field 'line-clears 'multiplier)
+        (field 'levels 'lines-per-level)
+        (field 'controls 'bindings)
+        (field 'controls 'repeat-delay) (field 'controls 'repeat-interval)
         menu options
-        (hash-ref scores 'file) (hash-ref scores 'keep)
+        (field 'high-scores 'file) (field 'high-scores 'keep)
         sounds songs
         (hash-ref music 'menu #f) (hash-ref music 'playing #f)
         (one 'colors (hash))))

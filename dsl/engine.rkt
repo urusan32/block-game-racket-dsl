@@ -14,6 +14,8 @@
          new-game
          make-bag-refill
          make-sequence-refill
+         game-level
+         game-over?
          game-board-ref
          game-active-cells
          game-next-piece
@@ -22,25 +24,28 @@
          game-rotate
          game-hard-drop
          game-set-soft-drop
-         game-tick
          game-advance
          game-take-events
-         game-with-board
          game-with-piece
          deal-pieces)
 
-;; board: vector of rows (top first), each a vector of #f or a piece name.
-;; Boards are never mutated after creation.
+;; board: immutable hash from (cons row col) to the name of the piece that
+;; left a block there; empty cells are absent.
+;; piece: the falling piece, or #f once the game is over.
 (struct game
   (spec board piece queue refill
-   score level lines start-level
+   score lines start-level
    elapsed      ; ms accumulated toward the next gravity tick
    soft?        ; soft drop held
-   over?
    events)      ; most recent first
   #:transparent)
 
 (struct active (def rot row col) #:transparent)
+
+(define (game-level g)
+  (+ (game-start-level g) (quotient (game-lines g) (spec-lines-per-level (game-spec g)))))
+
+(define (game-over? g) (not (game-piece g)))
 
 ;; ---------------------------------------------------------------------------
 ;; Piece supply
@@ -58,20 +63,18 @@
       (fill-queue (struct-copy game g [queue (append (game-queue g) ((game-refill g)))]))
       g))
 
-(define (deal-pieces s refill n)
-  (let loop ([queue '()] [out '()] [n n])
-    (cond [(zero? n) (reverse out)]
-          [(null? queue) (loop (refill) out n)]
-          [else (loop (cdr queue) (cons (car queue) out) (sub1 n))])))
+;; The first n pieces a refill deals (every refill gives at least one).
+(define (deal-pieces refill n)
+  (take (append* (for/list ([_ n]) (refill))) n))
+
+(define (game-next-piece g)
+  (and (pair? (game-queue g)) (car (game-queue g))))
 
 ;; ---------------------------------------------------------------------------
-;; Board helpers
-
-(define (empty-board s)
-  (for/vector ([_ (spec-rows s)]) (make-vector (spec-columns s) #f)))
+;; Positions
 
 (define (game-board-ref g r c)
-  (vector-ref (vector-ref (game-board g) r) c))
+  (hash-ref (game-board g) (cons r c) #f))
 
 (define (cells-of a)
   (piece-cells (active-def a) (active-rot a) (active-row a) (active-col a)))
@@ -79,114 +82,90 @@
 (define (game-active-cells g)
   (if (game-piece g) (cells-of (game-piece g)) '()))
 
+;; The piece moved down dr rows, right dc columns and turned drot quarter turns.
+(define (shift a dr dc [drot 0])
+  (active (active-def a) (+ (active-rot a) drot) (+ (active-row a) dr) (+ (active-col a) dc)))
+
 (define (fits? g a)
   (define s (game-spec g))
   (for/and ([rc (cells-of a)])
-    (define r (car rc))
-    (define c (cdr rc))
-    (and (<= 0 r) (< r (spec-rows s))
-         (<= 0 c) (< c (spec-columns s))
-         (not (game-board-ref g r c)))))
+    (and (< -1 (car rc) (spec-rows s))
+         (< -1 (cdr rc) (spec-columns s))
+         (not (hash-ref (game-board g) rc #f)))))
+
+;; The first sideways offset of `a` that fits, or #f.
+(define (first-fit g a offsets)
+  (for*/first ([dx offsets] [b (in-value (shift a 0 dx))] #:when (fits? g b)) b))
+
+;; ---------------------------------------------------------------------------
+;; Events and score
 
 (define (emit g . evs)
-  (struct-copy game g [events (append (reverse evs) (game-events g))]))
+  (struct-copy game g [events (append (reverse (filter values evs)) (game-events g))]))
 
 (define (game-take-events g)
   (values (reverse (game-events g)) (struct-copy game g [events '()])))
 
+(define (add-score g points)
+  (struct-copy game g [score (+ (game-score g) points)]))
+
 ;; ---------------------------------------------------------------------------
 ;; Spawning
 
-(define (spawn-position s def)
-  (define cells (vector-ref (piece-def-rotations def) 0))
-  (define top (apply min (map car cells)))
-  (values (- top) (quotient (- (spec-columns s) (piece-def-size def)) 2)))
-
-;; Column offsets 0, -1, +1, -2, +2, ... wide enough to cover every column.
-(define (spawn-offsets s def)
-  (cons 0 (append* (for/list ([k (in-range 1 (+ (spec-columns s) (piece-def-size def)))])
-                     (list (- k) k)))))
-
 (define (spawn g)
   (define g1 (fill-queue g))
-  (define name (car (game-queue g1)))
   (define g2 (fill-queue (struct-copy game g1 [queue (cdr (game-queue g1))])))
-  (define s (game-spec g2))
-  (define def (spec-piece s name))
-  (define-values (row col) (spawn-position s def))
-  (define placed
-    (for/first ([dx (spawn-offsets s def)]
-                #:when (fits? g2 (active def 0 row (+ col dx))))
-      (active def 0 row (+ col dx))))
+  (define s (game-spec g))
+  (define def (spec-piece s (car (game-queue g1))))
+  (define cols (spec-columns s))
+  ;; Starting rotation, top blocks in the top row, horizontally centred.
+  (define start (active def 0 (- (apply min (map car (vector-ref (piece-def-rotations def) 0))))
+                        (quotient (- cols (piece-def-size def)) 2)))
+  ;; Offsets 0, -1, +1, -2, +2, ... far enough to try every column.
+  (define offsets
+    (cons 0 (for*/list ([k (in-range 1 (+ cols (piece-def-size def)))] [sign '(-1 1)]) (* sign k))))
+  (define placed (first-fit g2 start offsets))
   (if placed
       (struct-copy game g2 [piece placed] [elapsed 0])
-      (emit (struct-copy game g2 [piece #f] [over? #t]) 'game-over)))
-
-(define (game-next-piece g)
-  (and (pair? (game-queue g)) (car (game-queue g))))
-
-;; ---------------------------------------------------------------------------
-;; Creating a game
+      (emit (struct-copy game g2 [piece #f]) 'game-over)))
 
 (define (new-game s
                   #:start-level [start-level 0]
                   #:refill [refill (make-bag-refill s)])
-  (spawn (game s (empty-board s) #f '() refill
-               0 start-level 0 start-level
-               0 #f #f '())))
-
-;; For tests: replace the locked blocks.
-(define (game-with-board g board)
-  (struct-copy game g [board board]))
+  (spawn (game s (hash) #f '() refill 0 0 start-level 0 #f '())))
 
 ;; For tests: replace the falling piece with a freshly spawned one.
 (define (game-with-piece g name)
   (spawn (struct-copy game g [queue (cons name (game-queue g))])))
 
 ;; ---------------------------------------------------------------------------
-;; Player actions
+;; Player actions (they do nothing once the game is over)
 
-(define (playing? g) (and (game-piece g) (not (game-over? g))))
+(define ((while-playing f) g . args)
+  (if (game-over? g) g (apply f g args)))
 
 (define (try-place g a event)
-  (if (fits? g a)
-      (emit (struct-copy game g [piece a]) event)
-      g))
+  (if a (emit (struct-copy game g [piece a]) event) g))
 
-(define (game-move g dx)
-  (if (playing? g)
-      (let ([a (game-piece g)])
-        (try-place g (struct-copy active a [col (+ (active-col a) dx)]) 'move))
-      g))
+(define game-move
+  (while-playing
+   (λ (g dx)
+     (define b (shift (game-piece g) 0 dx))
+     (try-place g (and (fits? g b) b) 'move))))
 
 ;; dir: +1 clockwise, -1 counter-clockwise
-(define (game-rotate g dir)
-  (cond
-    [(not (playing? g)) g]
-    [else
-     (define a (game-piece g))
-     (define turned (struct-copy active a [rot (modulo (+ (active-rot a) dir) 4)]))
-     (define placed
-       (for/first ([dx (spec-kicks (game-spec g))]
-                   #:when (fits? g (struct-copy active turned [col (+ (active-col a) dx)])))
-         (struct-copy active turned [col (+ (active-col a) dx)])))
-     (if placed (emit (struct-copy game g [piece placed]) 'rotate) g)]))
+(define game-rotate
+  (while-playing
+   (λ (g dir)
+     (try-place g (first-fit g (shift (game-piece g) 0 0 dir) (spec-kicks (game-spec g))) 'rotate))))
 
-(define (game-hard-drop g)
-  (cond
-    [(not (playing? g)) g]
-    [else
+(define game-hard-drop
+  (while-playing
+   (λ (g)
      (define a (game-piece g))
-     (define rows
-       (let loop ([n 0])
-         (if (fits? g (struct-copy active a [row (+ (active-row a) n 1)]))
-             (loop (add1 n))
-             n)))
-     (define dropped
-       (struct-copy game g
-                    [piece (struct-copy active a [row (+ (active-row a) rows)])]
-                    [score (+ (game-score g) (* rows (spec-hard-drop-points (game-spec g))))]))
-     (lock dropped)]))
+     (define rows (let loop ([n 0]) (if (fits? g (shift a (add1 n) 0)) (loop (add1 n)) n)))
+     (lock (add-score (struct-copy game g [piece (shift a rows 0)])
+                      (* rows (spec-hard-drop-points (game-spec g))))))))
 
 (define (game-set-soft-drop g on?)
   (struct-copy game g [soft? on?]))
@@ -200,71 +179,43 @@
   (if (game-soft? g) (min normal (spec-soft-drop-ms s)) normal))
 
 ;; One gravity tick: fall one row, or lock if the piece can't move down.
-(define (game-tick g)
-  (cond
-    [(not (playing? g)) g]
-    [else
-     (define a (game-piece g))
-     (define down (struct-copy active a [row (add1 (active-row a))]))
+(define game-tick
+  (while-playing
+   (λ (g)
+     (define down (shift (game-piece g) 1 0))
      (if (fits? g down)
-         (struct-copy game g
-                      [piece down]
-                      [score (if (game-soft? g)
-                                 (+ (game-score g) (spec-soft-drop-points (game-spec g)))
-                                 (game-score g))])
-         (lock g))]))
+         (add-score (struct-copy game g [piece down])
+                    (if (game-soft? g) (spec-soft-drop-points (game-spec g)) 0))
+         (lock g)))))
 
 (define (game-advance g ms)
   (let loop ([g (struct-copy game g [elapsed (+ (game-elapsed g) ms)])])
     (define interval (game-interval g))
-    (if (and (playing? g) (>= (game-elapsed g) interval))
-        (let* ([remaining (- (game-elapsed g) interval)]
-               [g2 (game-tick g)])
-          ;; a lock spawns a new piece with a fresh clock; carry over the rest
-          (loop (struct-copy game g2 [elapsed remaining])))
+    (if (and (not (game-over? g)) (>= (game-elapsed g) interval))
+        ;; a lock spawns a new piece with a fresh clock; carry over the rest
+        (loop (struct-copy game (game-tick g) [elapsed (- (game-elapsed g) interval)]))
         g)))
 
+;; Lock the piece into the board, clear full rows and spawn the next piece.
+;; Each surviving block falls by the number of cleared rows below it.
 (define (lock g)
   (define s (game-spec g))
-  (define cells (cells-of (game-piece g)))
   (define name (piece-def-name (active-def (game-piece g))))
-  (define placed
-    (for/vector ([row (game-board g)] [r (in-naturals)])
-      (define mine (filter (λ (rc) (= (car rc) r)) cells))
-      (if (null? mine)
-          row
-          (let ([v (vector-copy* row)])
-            (for ([rc mine]) (vector-set! v (cdr rc) name))
-            v))))
-  (define kept (for/list ([row placed] #:unless (for/and ([x row]) x)) row))
-  (define cleared (- (spec-rows s) (length kept)))
+  (define placed (for/fold ([b (game-board g)]) ([rc (game-active-cells g)]) (hash-set b rc name)))
+  (define full
+    (for/list ([r (spec-rows s)]
+               #:when (for/and ([c (spec-columns s)]) (hash-ref placed (cons r c) #f)))
+      r))
   (define board
-    (list->vector (append (for/list ([_ cleared]) (make-vector (spec-columns s) #f)) kept)))
-  (define old-level (game-level g))
-  (define lines (+ (game-lines g) cleared))
-  (define new-level (+ (game-start-level g) (quotient lines (spec-lines-per-level s))))
-  (define points
-    (if (zero? cleared)
-        0
-        (* (hash-ref (spec-line-points s) cleared
-                     (λ () (hash-ref (spec-line-points s)
-                                     (apply max (hash-keys (spec-line-points s))))))
-           ((spec-multiplier s) old-level))))
-  (define g2
-    (struct-copy game g
-                 [board board] [piece #f]
-                 [score (+ (game-score g) points)]
-                 [lines lines] [level new-level]))
-  (define g3
-    (apply emit g2
-           (append (list 'lock)
-                   (cond [(zero? cleared) '()]
-                         [(>= cleared 4) '(clear-4)]
-                         [else '(clear)])
-                   (if (> new-level old-level) '(level-up) '()))))
-  (spawn g3))
-
-(define (vector-copy* v)
-  (define n (make-vector (vector-length v) #f))
-  (vector-copy! n 0 v)
-  n)
+    (for/hash ([(rc v) placed] #:unless (memv (car rc) full))
+      (values (cons (+ (car rc) (count (λ (f) (> f (car rc))) full)) (cdr rc)) v)))
+  (define cleared (length full))
+  (define line-points (spec-line-points s))
+  (define points (* (hash-ref line-points (min cleared (apply max (hash-keys line-points))) 0)
+                    ((spec-multiplier s) (game-level g))))
+  (define g2 (add-score (struct-copy game g [board board] [lines (+ (game-lines g) cleared)])
+                        points))
+  (spawn (emit g2
+               'lock
+               (cond [(zero? cleared) #f] [(>= cleared 4) 'clear-4] [else 'clear])
+               (and (> (game-level g2) (game-level g)) 'level-up))))

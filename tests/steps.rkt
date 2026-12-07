@@ -136,15 +136,14 @@
   (define g (cur-game w))
   (define s (game-spec g))
   (define filler (piece-def-name (car (spec-pieces s))))
-  (define blank (for/list ([_ (- (spec-rows s) (length lines))])
-                  (make-string (spec-columns s) #\.)))
-  (define rows
-    (for/vector ([line (if (eq? where 'top) (append lines blank) (append blank lines))])
-      (unless (= (string-length line) (spec-columns s))
-        (fail! "board row ~s should be ~a characters wide" line (spec-columns s)))
-      (for/vector ([ch line])
-        (if (char=? ch #\.) #f filler))))
-  (set-game! w (game-with-board g rows)))
+  (for ([line lines] #:unless (= (string-length line) (spec-columns s)))
+    (fail! "board row ~s should be ~a characters wide" line (spec-columns s)))
+  (define top (if (eq? where 'top) 0 (- (spec-rows s) (length lines))))
+  (set-game! w (struct-copy game g
+                            [board (for*/hash ([(line r) (in-indexed lines)]
+                                               [(ch c) (in-indexed line)]
+                                               #:unless (char=? ch #\.))
+                                     (values (cons (+ top r) c) filler))])))
 
 (Given #px"^the bottom rows of the board are:$"
        (λ (w doc) (set-board-rows! w (doc-lines doc) 'bottom)))
@@ -167,25 +166,19 @@
 
 (Given #px"^the player has cleared (\\d+) lines$"
        (λ (w n)
-         (define g (cur-game w))
-         (define lines (num n))
-         (set-game! w (struct-copy game g
-                                   [lines lines]
-                                   [level (+ (game-start-level g)
-                                             (quotient lines (spec-lines-per-level (game-spec g))))]))))
+         (set-game! w (struct-copy game (cur-game w) [lines (num n)]))))
 
 ;; Ends the game: the stack is filled to the top (no complete rows, so
 ;; nothing clears), the falling piece locks on the next tick and the next
 ;; piece has nowhere to appear.
 (define (end-game! w score level)
+  (define s the-spec)
+  (set-board-rows! w (for/list ([_ (spec-rows s)])
+                       (string-append "." (make-string (sub1 (spec-columns s)) #\#)))
+                   'top)
   (define g (cur-game w))
-  (define s (game-spec g))
-  (define filler (piece-def-name (car (spec-pieces s))))
-  (define full (for/vector ([r (spec-rows s)])
-                 (for/vector ([c (spec-columns s)]) (if (zero? c) #f filler))))
-  (set-game! w (struct-copy game (game-with-board g full)
+  (set-game! w (struct-copy game g
                             [score (or score (game-score g))]
-                            [level (or level (game-level g))]
                             [start-level (or level (game-start-level g))]
                             [lines (if level 0 (game-lines g))]))
   (update! w app-advance (game-interval (cur-game w))))
@@ -263,7 +256,7 @@
 (When* #px"^the stack reaches the top$" (λ (w) (end-game! w #f #f)))
 
 (When* #px"^(\\d+) pieces are dealt$"
-       (λ (w n) (set-world-dealt! w (deal-pieces the-spec (make-bag-refill the-spec) (num n)))))
+       (λ (w n) (set-world-dealt! w (deal-pieces (make-bag-refill the-spec) (num n)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Then

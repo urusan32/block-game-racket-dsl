@@ -6,8 +6,6 @@
 
 (require racket/flonum
          racket/math
-         racket/list
-         racket/port
          "music.rkt"
          "spec.rkt")
 
@@ -16,11 +14,11 @@
          audio-set-music!
          audio-stop!)
 
-(struct audio (proc out thread lock
+(struct audio (proc out lock
                songs sounds                       ; name -> flvector
                [music #:mutable] [music-pos #:mutable]
                [music-vol #:mutable] [music-running? #:mutable]
-               [voices #:mutable]                 ; list of (mcons flvector pos)
+               [voices #:mutable]                 ; playing effects: list of (cons flvector pos)
                [stopped? #:mutable]))
 
 (define chunk-samples (quotient sample-rate 50)) ; 20 ms
@@ -49,13 +47,11 @@
          (subprocess #f #f #f sh "-c" cmd))
        (close-input-port stdout)
        (close-input-port stderr)
-       (define songs (for/hash ([(name song) (spec-songs s)])
-                       (values name (render-song song))))
-       (define sounds (for/hash ([(name sd) (spec-sounds s)])
-                        (values name (render-sfx sd))))
-       (define a (audio proc stdin #f (make-semaphore 1) songs sounds
+       (define a (audio proc stdin (make-semaphore 1)
+                        (for/hash ([(name song) (spec-songs s)]) (values name (render-song song)))
+                        (for/hash ([(name sd) (spec-sounds s)]) (values name (render-sfx sd)))
                         #f 0 0.7 #f '() #f))
-       (define t (thread (λ () (mixer-loop a))))
+       (thread (λ () (mixer-loop a)))
        a)]))
 
 (define-syntax-rule (locked a body ...)
@@ -65,7 +61,7 @@
   (when a
     (define buf (hash-ref (audio-sounds a) name #f))
     (when buf
-      (locked a (set-audio-voices! a (cons (mcons buf 0) (audio-voices a)))))))
+      (locked a (set-audio-voices! a (cons (cons buf 0) (audio-voices a)))))))
 
 ;; name: song name or #f; volume 0..1; running?: #f holds the song's position
 (define (audio-set-music! a name volume running?)
@@ -81,39 +77,26 @@
 (define (audio-stop! a)
   (when a
     (set-audio-stopped?! a #t)
-    (with-handlers ([exn:fail? void])
-      (close-output-port (audio-out a)))
-    (with-handlers ([exn:fail? void])
-      (subprocess-kill (audio-proc a) #t))))
+    (with-handlers ([exn:fail? void]) (close-output-port (audio-out a)))
+    (with-handlers ([exn:fail? void]) (subprocess-kill (audio-proc a) #t))))
 
 (define (mix-chunk! a out-bytes)
   (define mix (make-flvector chunk-samples 0.0))
+  ;; Adds samples pos, pos+1, ... of buf (scaled by vol) into the mix.
+  (define (add! buf pos vol [loop? #f])
+    (define len (flvector-length buf))
+    (for ([i (in-range (if loop? chunk-samples (max 0 (min chunk-samples (- len pos)))))])
+      (define x (flvector-ref buf (if loop? (modulo (+ pos i) len) (+ pos i))))
+      (flvector-set! mix i (fl+ (flvector-ref mix i) (fl* vol x)))))
   (locked a
-    ;; music
     (define m (audio-music a))
     (when (and m (audio-music-running? a) (> (flvector-length m) 0))
-      (define vol (fl* 0.6 (real->double-flonum (audio-music-vol a))))
-      (define len (flvector-length m))
-      (let loop ([i 0] [pos (audio-music-pos a)])
-        (if (< i chunk-samples)
-            (begin
-              (flvector-set! mix i (fl* vol (flvector-ref m pos)))
-              (loop (add1 i) (let ([p (add1 pos)]) (if (>= p len) 0 p))))
-            (set-audio-music-pos! a pos))))
-    ;; sound effects
-    (set-audio-voices!
-     a
-     (for/list ([v (audio-voices a)]
-                #:when (let* ([buf (mcar v)]
-                              [len (flvector-length buf)]
-                              [pos (mcdr v)])
-                         (for ([i (in-range chunk-samples)])
-                           (define p (+ pos i))
-                           (when (< p len)
-                             (flvector-set! mix i (fl+ (flvector-ref mix i) (flvector-ref buf p)))))
-                         (set-mcdr! v (+ pos chunk-samples))
-                         (< (+ pos chunk-samples) len)))
-       v)))
+      (add! m (audio-music-pos a) (fl* 0.6 (real->double-flonum (audio-music-vol a))) #t)
+      (set-audio-music-pos! a (modulo (+ (audio-music-pos a) chunk-samples) (flvector-length m))))
+    (for ([v (audio-voices a)]) (add! (car v) (cdr v) 1.0))
+    (set-audio-voices! a (for/list ([v (audio-voices a)]
+                                    #:when (< (+ (cdr v) chunk-samples) (flvector-length (car v))))
+                           (cons (car v) (+ (cdr v) chunk-samples)))))
   (for ([i (in-range chunk-samples)])
     (define x (flmax -1.0 (flmin 1.0 (flvector-ref mix i))))
     (integer->integer-bytes (exact-truncate (fl* x 32000.0)) 2 #t #f out-bytes (* 2 i))))

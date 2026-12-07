@@ -19,10 +19,10 @@
   (define m (regexp-match #px"^\\s*([A-Z]{3})\\s+([0-9]+)\\s+([0-9]+)\\s*$" line))
   (and m (score-entry (cadr m) (string->number (caddr m)) (string->number (cadddr m)))))
 
-;; Highest score first; equal scores keep their order.
+;; The top `keep` entries, highest score first; equal scores keep their order.
 (define (rank-scores entries keep)
   (define sorted (sort entries > #:key score-entry-score))
-  (if (> (length sorted) keep) (take sorted keep) sorted))
+  (take sorted (min keep (length sorted))))
 
 (define (parse-scores text keep)
   (rank-scores (filter-map parse-line (string-split text "\n")) keep))
@@ -37,20 +37,15 @@
       (> score (score-entry-score (last entries)))))
 
 ;; Returns (values new-entries index-of-new-entry-or-#f).
-;; A new score goes below existing equal scores.
+;; Ranking is stable, so a new score goes below existing equal scores.
 (define (insert-score entries e keep)
-  (define idx (or (index-where entries (λ (x) (< (score-entry-score x) (score-entry-score e))))
-                  (length entries)))
-  (define new (append (take entries idx) (list e) (drop entries idx)))
-  (if (< idx keep)
-      (values (if (> (length new) keep) (take new keep) new) idx)
-      (values entries #f)))
+  (define new (rank-scores (append entries (list e)) keep))
+  (values new (index-of new e eq?)))
 
+;; A missing or unreadable file is an empty list.
 (define (load-scores path keep)
   (with-handlers ([exn:fail? (λ (_) '())])
-    (if (file-exists? path)
-        (parse-scores (file->string path) keep)
-        '())))
+    (parse-scores (file->string path) keep)))
 
 (define (save-scores! path entries)
   (with-handlers ([exn:fail? (λ (e) (log-error "could not save high scores: ~a" (exn-message e)))])
