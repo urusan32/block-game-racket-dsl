@@ -164,12 +164,16 @@
     [(and (eq? (app-screen a) 'playing) (memq key (app-held a)))
      (define held (remq key (app-held a)))
      (define das (app-das a))
-     (with-game (struct-copy app a
+     (define a2 (struct-copy app a
                              [held held]
                              ;; if the other direction is still held it takes over
-                             [das (if (and das (eq? (car das) key)) (resume-das a held) das)])
-                game-set-soft-drop
-                (for/or ([k held]) (eq? (key-action a k) 'soft-drop)))]
+                             [das (if (and das (eq? (car das) key)) (resume-das a held) das)]))
+     ;; Releasing the soft drop key ends soft drop. Releasing other keys never
+     ;; turns it back on: once a piece locks, Down must be pressed again.
+     (if (and (eq? (key-action a key) 'soft-drop)
+              (not (for/or ([k held]) (eq? (key-action a k) 'soft-drop))))
+         (with-game a2 game-set-soft-drop #f)
+         a2)]
     [else a]))
 
 (define (resume-das a held)

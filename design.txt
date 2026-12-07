@@ -14,7 +14,7 @@ Pieces fall one row per gravity tick. The tick interval starts fairly slow and g
 
 Locking follows the gravity clock. Between ticks the player can freely slide and rotate the piece, even when it is resting on the stack. On each gravity tick, if the piece can move down one row it does. If moving down would make it intersect the stack or floor, it locks in place at that moment. So a player can slide a piece sideways at the last moment, as long as they do it before the next tick.
 
-Soft drop (holding Down) shortens the tick interval to 50 ms (or the normal interval, if that is already shorter). Locking still happens on a failed tick. Hard drop moves the piece straight down as far as it can go and locks it immediately.
+Soft drop (holding Down) shortens the tick interval to 50 ms (or the normal interval, if that is already shorter). Starting a soft drop never makes the piece fall several rows at once: time already spent waiting for the normal tick counts for at most one 50 ms tick, so the piece falls one row right away and then one every 50 ms. Locking still happens on a failed tick. Soft drop applies only to the piece it was started on: when that piece locks, the next piece falls at normal speed even if Down is still held, until Down is released and pressed again. Hard drop moves the piece straight down as far as it can go and locks it immediately.
 
 When a piece locks, any full rows are cleared, the rows above move down, and the next piece is released at the top.
 

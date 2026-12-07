@@ -36,7 +36,7 @@
   (spec board piece queue refill
    score lines start-level
    elapsed      ; ms accumulated toward the next gravity tick
-   soft?        ; soft drop held
+   soft?        ; soft drop on (held since this piece spawned)
    events)      ; most recent first
   #:transparent)
 
@@ -126,7 +126,8 @@
     (cons 0 (for*/list ([k (in-range 1 (+ cols (piece-def-size def)))] [sign '(-1 1)]) (* sign k))))
   (define placed (first-fit g2 start offsets))
   (if placed
-      (struct-copy game g2 [piece placed] [elapsed 0])
+      ;; soft drop doesn't carry over: the player presses Down again for the new piece
+      (struct-copy game g2 [piece placed] [elapsed 0] [soft? #f])
       (emit (struct-copy game g2 [piece #f]) 'game-over)))
 
 (define (new-game s
@@ -167,8 +168,12 @@
      (lock (add-score (struct-copy game g [piece (shift a rows 0)])
                       (* rows (spec-hard-drop-points (game-spec g))))))))
 
+;; Time already waited toward the normal tick is capped at the new, shorter
+;; interval, so starting a soft drop late in a tick moves the piece one row,
+;; not many rows at once.
 (define (game-set-soft-drop g on?)
-  (struct-copy game g [soft? on?]))
+  (define g2 (struct-copy game g [soft? on?]))
+  (struct-copy game g2 [elapsed (min (game-elapsed g2) (game-interval g2))]))
 
 ;; ---------------------------------------------------------------------------
 ;; Gravity and locking
