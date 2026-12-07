@@ -75,6 +75,14 @@
   (rect dc (+ x 2) (+ y 2) (- size 4) (- size 4) base)
   (rect dc (+ x 2) (+ y 2) (- size 4) 3 (shade 1.35)))
 
+;; A ghost block: a faint fill with an outline in the piece's colour.
+(define (ghost-block dc x y size rc hex)
+  (define bx (+ x (* size (cdr rc)) 2))
+  (define by (+ y (* size (car rc)) 2))
+  (send dc set-brush (color hex 0.18) 'solid)
+  (send dc set-pen (color hex 0.7) 2 'solid)
+  (send dc draw-rectangle bx by (- size 4) (- size 4)))
+
 ;; The block for cell (row . col) of a grid whose top left is at (x, y).
 (define (grid-block dc x y size rc hex)
   (block dc (+ x (* size (cdr rc))) (+ y (* size (car rc))) size hex))
@@ -109,6 +117,10 @@
       (send dc draw-line margin y (+ margin bw -1) y))
     (for ([(rc name) (game-board g)])
       (grid-block dc margin margin cell rc (piece-def-color (spec-piece s name))))
+    ;; the ghost goes first so the falling piece covers it where they overlap
+    (define piece-color (and (game-piece g) (piece-def-color (active-def (game-piece g)))))
+    (for ([rc (game-ghost-cells g)])
+      (ghost-block dc margin margin cell rc piece-color))
     (for ([rc (game-active-cells g)])
       (grid-block dc margin margin cell rc (piece-def-color (active-def (game-piece g))))))
   (draw-panel dc a visible?))

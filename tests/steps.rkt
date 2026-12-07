@@ -289,17 +289,32 @@
       (λ (w name)
         (expect-equal (symbol->string (game-next-piece (cur-game w))) name "next piece")))
 
-(Then #px"^the current piece is in columns (\\d+) to (\\d+)$"
-      (λ (w lo hi)
-        (define cols (map cdr (game-active-cells (cur-game w))))
-        (expect-equal (list (apply min cols) (apply max cols)) (list (num lo) (num hi))
-                      "columns of the current piece")))
+(define (piece-cells w which)
+  ((if (equal? which "ghost") game-ghost-cells game-active-cells) (cur-game w)))
 
-(Then #px"^the current piece is in rows (\\d+) to (\\d+)$"
-      (λ (w lo hi)
-        (define rows (map car (game-active-cells (cur-game w))))
+(Then #px"^the (current|ghost) piece is in columns (\\d+) to (\\d+)$"
+      (λ (w which lo hi)
+        (define cols (map cdr (piece-cells w which)))
+        (expect-equal (list (apply min cols) (apply max cols)) (list (num lo) (num hi))
+                      (format "columns of the ~a piece" which))))
+
+(Then #px"^the (current|ghost) piece is in rows (\\d+) to (\\d+)$"
+      (λ (w which lo hi)
+        (define rows (map car (piece-cells w which)))
         (expect-equal (list (apply min rows) (apply max rows)) (list (num lo) (num hi))
-                      "rows of the current piece")))
+                      (format "rows of the ~a piece" which))))
+
+(Then #px"^the ghost piece has the same shape as the current piece$"
+      (λ (w)
+        (define (normalize cells)
+          (define r0 (apply min (map car cells)))
+          (sort (for/list ([rc cells]) (cons (- (car rc) r0) (cdr rc)))
+                (λ (a b) (or (< (car a) (car b)) (and (= (car a) (car b)) (< (cdr a) (cdr b)))))))
+        (expect-equal (normalize (piece-cells w "ghost")) (normalize (piece-cells w "current"))
+                      "ghost shape")))
+
+(Then #px"^there is no ghost piece$"
+      (λ (w) (expect-equal (piece-cells w "ghost") '() "ghost cells")))
 
 (Then #px"^the gravity interval is (\\d+) ms$"
       (λ (w ms) (expect-equal (game-interval (cur-game w)) (num ms) "gravity interval")))

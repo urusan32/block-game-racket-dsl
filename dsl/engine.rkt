@@ -18,6 +18,7 @@
          game-over?
          game-board-ref
          game-active-cells
+         game-ghost-cells
          game-next-piece
          game-interval
          game-move
@@ -81,6 +82,15 @@
 
 (define (game-active-cells g)
   (if (game-piece g) (cells-of (game-piece g)) '()))
+
+;; How many rows the piece can fall before it would hit the stack or floor.
+(define (drop-distance g a)
+  (let loop ([n 0]) (if (fits? g (shift a (add1 n) 0)) (loop (add1 n)) n)))
+
+;; Where a hard drop would place the falling piece (the ghost piece).
+(define (game-ghost-cells g)
+  (define a (game-piece g))
+  (if a (cells-of (shift a (drop-distance g a) 0)) '()))
 
 ;; The piece moved down dr rows, right dc columns and turned drot quarter turns.
 (define (shift a dr dc [drot 0])
@@ -164,7 +174,7 @@
   (while-playing
    (λ (g)
      (define a (game-piece g))
-     (define rows (let loop ([n 0]) (if (fits? g (shift a (add1 n) 0)) (loop (add1 n)) n)))
+     (define rows (drop-distance g a))
      (lock (add-score (struct-copy game g [piece (shift a rows 0)])
                       (* rows (spec-hard-drop-points (game-spec g))))))))
 

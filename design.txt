@@ -18,6 +18,9 @@ Soft drop (holding Down) shortens the tick interval to 50 ms (or the normal inte
 
 When a piece locks, any full rows are cleared, the rows above move down, and the next piece is released at the top.
 
+### Ghost piece
+While a piece is falling, a ghost piece shows where a hard drop would place it: the same shape, rotation and columns, moved straight down as far as it can go without overlapping the stack or the floor. It is drawn as a faint, outlined copy of the piece in the piece's colour, underneath the falling piece, so the falling piece covers it where they overlap (for example once the piece has landed). The ghost follows the piece as it moves and rotates. It doesn't affect gameplay. It is hidden with the rest of the play area while paused, and there is no ghost once the game is over.
+
 ### Rotation
 Rotation is basic: the player can rotate the piece in either direction. If the rotated piece would overlap a wall, the floor or the stack, the game tries shifting it sideways by these column offsets in order: 0, -1, +1, -2, +2. The first position that fits is used. If none fit, the rotation does nothing. The top of the board blocks rotation like a wall, so an I piece must fall one row from its starting position before it can stand upright.
 
@@ -47,7 +50,7 @@ Gravity interval in milliseconds by level:
 
 ### Screens
 - Main menu: Start, High Scores, Options, Exit.
-- Playing: the play area, a next-piece view, and the current score, level and lines cleared.
+- Playing: the play area (with the ghost piece), a next-piece view, and the current score, level and lines cleared.
 - Paused: an overlay on top of the playing screen. The play area is hidden while paused.
 - Game over: shows a game over message and the final score. If the score is in the top 10, the player enters three initials (letters A-Z, Backspace to correct, Enter to confirm), and the score is added to the high score list. Then the high score page is shown, with the new entry highlighted. If the score doesn't make the top 10, Enter or Esc returns to the main menu. A score makes the top 10 if there are fewer than 10 entries, or if it is higher than the 10th score. A new score goes below any existing entries with the same score.
 - High scores: the top 10 scores, each with initials, score and level reached. Enter or Esc returns to the main menu.
@@ -67,7 +70,7 @@ for example "ABC 12400 7". A missing or unreadable file means an empty high scor
 Basic chiptune music, original compositions: one theme for the menus and one for gameplay. Music is synthesized in code using square and triangle waves; no audio files are used. Short sound effects play for moving, rotating, locking, clearing lines (a special one for 4 lines), levelling up and game over. The game theme pauses while the game is paused, and no music plays on the game over screen.
 
 ### Not in this version
-No ghost piece, no hold slot, no saved options, no key rebinding.
+No hold slot, no saved options, no key rebinding.
 
 ## Technical design
 The game is written in Racket with a DSL (Domain Specific Language) developed in Racket specifically for the game, and then the game written in the domain specific language.
